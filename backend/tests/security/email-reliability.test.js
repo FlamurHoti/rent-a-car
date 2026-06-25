@@ -10,6 +10,12 @@
 
 const request = require('supertest');
 
+// Redirect te DB-ja e testit PARA çdo require të src/config (që ndodh në beforeAll).
+// Pa këtë, dotenv ngarkon DATABASE_URL nga .env → Neon primar (rrezik prodimi).
+if (process.env.TEST_DATABASE_URL) {
+  process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+}
+
 describe('Email reliability — SMTP off behavior', () => {
   let originalEnv;
   let app;
