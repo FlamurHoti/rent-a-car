@@ -10,11 +10,24 @@ services:
         value: production
       - key: DATABASE_URL
         sync: false
+      # Direct (non-pooled) Neon connection — KRITIKE për `prisma migrate deploy`
+      # te startCommand. Pa të, migrate dështon mbi pgbouncer transaction mode.
+      - key: DIRECT_URL
+        sync: false
       - key: JWT_SECRET
         sync: false
       - key: JWT_EXPIRES_IN
         value: 7d
+      # Single-admin mode: emaili i admin-it të vetëm. Sync:false → Render
+      # do të pyesë vlerën te deploy (mos e kommituj me hardcode).
+      - key: ADMIN_EMAIL
+        sync: false
       - key: FRONTEND_URL
+        sync: false
+      # CORS allow-list për kërkesa cross-origin me credentials (cookies).
+      # Format: presje-i ndarë (p.sh. "https://app.vercel.app,https://staging.vercel.app").
+      # Nëse mungon, default = vlera e FRONTEND_URL.
+      - key: CORS_ORIGINS
         sync: false
       - key: SMTP_HOST
         sync: false

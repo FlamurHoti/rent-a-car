@@ -1,6 +1,12 @@
 const { prisma } = require('../database');
 
 /**
+ * Statuset që zënë makinën në kalendar.
+ * CANCELLED/COMPLETED nuk konfliktojnë me bookime të reja.
+ */
+const ACTIVE_RESERVATION_STATUSES = Object.freeze(['PENDING', 'CONFIRMED']);
+
+/**
  * Check if a car has overlapping reservations for the given date range.
  * @param {string} carId
  * @param {string|Date} startDate
@@ -18,7 +24,7 @@ async function isCarAvailable(carId, startDate, endDate, excludeReservationId = 
 
   const where = {
     carId,
-    status: { in: ['PENDING', 'CONFIRMED'] },
+    status: { in: ACTIVE_RESERVATION_STATUSES },
     OR: [
       { startDate: { lte: start }, endDate: { gt: start } },
       { startDate: { lt: end }, endDate: { gte: end } },
@@ -36,4 +42,4 @@ async function isCarAvailable(carId, startDate, endDate, excludeReservationId = 
   return count === 0;
 }
 
-module.exports = { isCarAvailable };
+module.exports = { isCarAvailable, ACTIVE_RESERVATION_STATUSES };

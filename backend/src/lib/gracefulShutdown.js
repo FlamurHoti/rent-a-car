@@ -17,6 +17,8 @@
 
 'use strict';
 
+const logger = require('../utils/logger');
+
 let shuttingDown = false;
 let shutdownAlreadyTriggered = false;
 
@@ -39,13 +41,13 @@ function setupGracefulShutdown(server, prisma, extras = []) {
     shutdownAlreadyTriggered = true;
     shuttingDown = true;
 
-    console.log(`[Shutdown] Signal received: ${signal}. Initiating graceful shutdown...`);
+    logger.info({ event: 'shutdown_started', signal }, `signal received: ${signal}`);
 
     // Force-kill guard: if we have not exited in 28s, something is stuck.
     // .unref() ensures this timer does not prevent the event loop from exiting
     // on its own if everything completes sooner.
     const forceKill = setTimeout(() => {
-      console.error('[Shutdown] TIMEOUT — forced kill after 28s. Exiting with code 1.');
+      logger.error({ event: 'shutdown_force_kill' }, 'TIMEOUT — forced kill after 28s. Exiting with code 1.');
       process.exit(1);
     }, 28_000);
     forceKill.unref();
@@ -57,7 +59,7 @@ function setupGracefulShutdown(server, prisma, extras = []) {
       // Available since Node.js 18.2 — we are on Node 19.
       if (typeof server.closeIdleConnections === 'function') {
         server.closeIdleConnections();
-        console.log('[Shutdown] Idle keep-alive connections closed.');
+        logger.info({ event: 'shutdown_idle_conns_closed' }, 'idle keep-alive connections closed');
       }
 
       // ── Step 2: Stop accepting new TCP connections ─────────────────────────
@@ -67,7 +69,7 @@ function setupGracefulShutdown(server, prisma, extras = []) {
         // Timeout: do not wait longer than 25s for in-flight requests.
         // Render gives us 30s total; we keep a 5s margin.
         const waitTimeout = setTimeout(() => {
-          console.warn('[Shutdown] 25s wait elapsed — forcing close of remaining connections.');
+          logger.warn({ event: 'shutdown_wait_timeout' }, '25s wait elapsed — forcing close of remaining connections');
           if (typeof server.closeAllConnections === 'function') {
             server.closeAllConnections(); // Node 18.2+ — destroy remaining connections
           }
@@ -79,9 +81,9 @@ function setupGracefulShutdown(server, prisma, extras = []) {
           clearTimeout(waitTimeout);
           if (err) {
             // EADDRINUSE or similar — log but keep going
-            console.warn('[Shutdown] server.close() error (non-fatal):', err.message);
+            logger.warn({ event: 'shutdown_server_close_error', err }, 'server.close() error (non-fatal)');
           } else {
-            console.log('[Shutdown] HTTP server closed — all in-flight requests finished.');
+            logger.info({ event: 'shutdown_http_server_closed' }, 'HTTP server closed — all in-flight requests finished');
           }
           resolve();
         });
@@ -89,9 +91,9 @@ function setupGracefulShutdown(server, prisma, extras = []) {
 
       // ── Step 3: Disconnect Prisma ──────────────────────────────────────────
       // Must use the base PrismaClient (rawPrisma), not the $extends wrapper.
-      console.log('[Shutdown] Disconnecting Prisma connection pool...');
+      logger.info({ event: 'shutdown_prisma_disconnecting' }, 'disconnecting Prisma connection pool');
       await prisma.$disconnect();
-      console.log('[Shutdown] Prisma disconnected.');
+      logger.info({ event: 'shutdown_prisma_disconnected' }, 'Prisma disconnected');
 
       // ── Step 4: Run extra cleanup callbacks ───────────────────────────────
       // Future: cron jobs, Redis clients, WebSocket servers, etc.
@@ -99,17 +101,17 @@ function setupGracefulShutdown(server, prisma, extras = []) {
         try {
           await cleanupFn();
         } catch (cleanupErr) {
-          console.error('[Shutdown] Extra cleanup error (non-fatal):', cleanupErr.message);
+          logger.error({ event: 'shutdown_extra_cleanup_failed', err: cleanupErr }, 'extra cleanup error (non-fatal)');
         }
       }
 
       // ── Done ───────────────────────────────────────────────────────────────
       clearTimeout(forceKill);
-      console.log('[Shutdown] Complete. Exiting with code 0.');
+      logger.info({ event: 'shutdown_complete' }, 'shutdown complete, exiting with code 0');
       process.exit(0);
 
     } catch (err) {
-      console.error('[Shutdown] Unexpected error during shutdown:', err);
+      logger.error({ event: 'shutdown_unexpected_error', err }, 'unexpected error during shutdown');
       clearTimeout(forceKill);
       process.exit(1);
     }
@@ -126,16 +128,19 @@ function setupGracefulShutdown(server, prisma, extras = []) {
   process.on('uncaughtException', (err) => {
     // After uncaughtException the process is in an undefined state.
     // We log and shut down immediately rather than trying to serve more requests.
-    console.error('[Process] UNCAUGHT EXCEPTION — process is unstable:', err);
+    logger.fatal({ event: 'uncaught_exception', err }, 'UNCAUGHT EXCEPTION — process unstable');
     shutdown('uncaughtException');
   });
 
-  process.on('unhandledRejection', (reason, promise) => {
-    console.error('[Process] UNHANDLED PROMISE REJECTION:', reason, 'Promise:', promise);
+  process.on('unhandledRejection', (reason) => {
+    logger.fatal({ event: 'unhandled_rejection', reason }, 'UNHANDLED PROMISE REJECTION');
     shutdown('unhandledRejection');
   });
 
-  console.log('[Shutdown] Handlers registered (SIGTERM, SIGINT, uncaughtException, unhandledRejection).');
+  logger.info(
+    { event: 'shutdown_handlers_registered' },
+    'shutdown handlers registered (SIGTERM, SIGINT, uncaughtException, unhandledRejection)'
+  );
 }
 
 module.exports = { setupGracefulShutdown, isShuttingDown };

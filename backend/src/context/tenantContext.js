@@ -10,6 +10,7 @@
  */
 
 const { AsyncLocalStorage } = require('node:async_hooks');
+const logger = require('../utils/logger');
 
 const als = new AsyncLocalStorage();
 
@@ -77,15 +78,15 @@ function withoutTenantScope(fn, reason) {
     .join(' | ');
 
   // Mandatory structured audit log — cannot be suppressed
-  console.warn(
-    JSON.stringify({
+  logger.warn(
+    {
       event:     'TENANT_SCOPE_BYPASS',
       reason:    reason.trim(),
       userId:    ctx?.userId    ?? null,
       companyId: ctx?.companyId ?? null,
       caller:    stack,
-      timestamp: new Date().toISOString(),
-    })
+    },
+    'tenant_scope_bypass'
   );
 
   return als.run({ ...ctx, [BYPASS]: true }, fn);

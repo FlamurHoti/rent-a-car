@@ -10,7 +10,7 @@ CREATE POLICY tenant_isolation ON cars
   USING (
     current_setting('app.current_company_id', true) IS NULL
     OR current_setting('app.current_company_id', true) = ''
-    OR company_id = current_setting('app.current_company_id', true)
+    OR "companyId" = current_setting('app.current_company_id', true)
   );
 
 -- ── reservations ──────────────────────────────────────────────────────────────
@@ -22,7 +22,7 @@ CREATE POLICY tenant_isolation ON reservations
   USING (
     current_setting('app.current_company_id', true) IS NULL
     OR current_setting('app.current_company_id', true) = ''
-    OR company_id = current_setting('app.current_company_id', true)
+    OR "companyId" = current_setting('app.current_company_id', true)
   );
 
 -- ── payments ──────────────────────────────────────────────────────────────────
@@ -34,7 +34,7 @@ CREATE POLICY tenant_isolation ON payments
   USING (
     current_setting('app.current_company_id', true) IS NULL
     OR current_setting('app.current_company_id', true) = ''
-    OR company_id = current_setting('app.current_company_id', true)
+    OR "companyId" = current_setting('app.current_company_id', true)
   );
 
 -- ── activity_logs ─────────────────────────────────────────────────────────────
@@ -46,7 +46,7 @@ CREATE POLICY tenant_isolation ON activity_logs
   USING (
     current_setting('app.current_company_id', true) IS NULL
     OR current_setting('app.current_company_id', true) = ''
-    OR company_id = current_setting('app.current_company_id', true)
+    OR "companyId" = current_setting('app.current_company_id', true)
   );
 
 -- ── users ─────────────────────────────────────────────────────────────────────
@@ -58,5 +58,5 @@ CREATE POLICY tenant_isolation ON users
   USING (
     current_setting('app.current_company_id', true) IS NULL
     OR current_setting('app.current_company_id', true) = ''
-    OR company_id = current_setting('app.current_company_id', true)
+    OR "companyId" = current_setting('app.current_company_id', true)
   );

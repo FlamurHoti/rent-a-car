@@ -1,0 +1,492 @@
+openapi: 3.1.0
+info:
+  title: RENT — Auth API
+  version: 1.0.0
+  description: >
+    Endpoint-et e autentifikimit për platformën RENT (Rent-a-Car SaaS).
+
+    **Single-admin mode**: `POST /api/auth/register` lejohet VETËM një herë — kur
+    baza është bosh (bootstrap i admin-it të parë → 201). Çdo regjistrim pasues
+    refuzohet me **403** (jo 409 — shih shënimin te endpoint-i). Pas kësaj sistemi
+    s'ka self-service onboarding.
+
+    **Sesionet**: access-token JWT jetëshkurtër (default 15m) kthehet në body;
+    refresh-token me entropi të lartë vendoset si cookie `httpOnly` me `Path=/api/auth`
+    (nuk kthehet kurrë në body — mbrojtje XSS). Password-et hash-ohen me bcrypt dhe
+    **nuk kthehen kurrë** në asnjë përgjigje.
+
+servers:
+  - url: https://rentacar-api.onrender.com
+    description: Production (Render)
+  - url: http://localhost:5000
+    description: Local dev
+
+tags:
+  - name: Auth
+    description: Regjistrim, login, lifecycle i sesionit, rikuperim password-i
+
+paths:
+  /api/auth/register:
+    post:
+      tags: [Auth]
+      summary: Bootstrap i admin-it të parë (single-admin)
+      description: >
+        Krijon company + user-in e parë (role OWNER) DHE hap sesionin (access-token
+        në body + refresh-token në cookie). Lejohet vetëm kur s'ekziston asnjë user.
+      operationId: register
+      security: []          # publik
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            examples:
+              bootstrapFirst:
+                summary: Bootstrap i parë (DB bosh)
+                value:
+                  companyName: Auto Kosova SH.P.K.
+                  companyEmail: kontakt@autokosova.com
+                  name: Filan Fisteku
+                  email: admin@autokosova.com
+                  password: Passw0rd!Sigurt
+                  companyPhone: "+38344123456"
+                  subscriptionPlan: basic
+      responses:
+        '201':
+          description: Bootstrap i suksesshëm. Refresh-token në `Set-Cookie`.
+          headers:
+            Set-Cookie:
+              description: refresh-token `httpOnly`, `Path=/api/auth`.
+              schema:
+                type: string
+              example: refresh_token=8f3a...e1; HttpOnly; Path=/api/auth; SameSite=Lax
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSuccess'
+              examples:
+                created:
+                  summary: 201 — admini i parë u krijua
+                  value:
+                    token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                    accessToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                    user:
+                      id: clx9a0b1c0000xyz
+                      email: admin@autokosova.com
+                      name: Filan Fisteku
+                      role: OWNER
+                      companyId: clx9a0b0000company
+                      company:
+                        id: clx9a0b0000company
+                        name: Auto Kosova SH.P.K.
+                        email: kontakt@autokosova.com
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          description: >
+            Single-admin mode — sistemi tashmë ka një admin. Regjistrimi është mbyllur.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                alreadyRegistered:
+                  summary: 403 — tashmë i regjistruar
+                  value:
+                    error: Regjistrimi i kompanive të reja është i mbyllur. Kontaktoni administratorin.
+        '409':
+          description: >
+            Konflikt unik (email kompanie/useri ekziston) i kapur në nivel DB.
+            Normalisht parandalohet nga pre-check-et (që kthejnë 400); 409 shfaqet
+            vetëm nëse një unique-constraint shkel në një garë (P2002).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                conflict:
+                  value:
+                    error: A record with this email already exists.
+                    requestId: 4b2f1e7a-...-9c
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Login me email + password
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            examples:
+              valid:
+                value:
+                  email: admin@autokosova.com
+                  password: Passw0rd!Sigurt
+      responses:
+        '200':
+          description: Login i suksesshëm. Refresh-token në `Set-Cookie`.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+              example: refresh_token=...; HttpOnly; Path=/api/auth
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSuccess'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          description: Kredenciale të pavlefshme (mesazh i njëjtë për email/password gabim — anti-enumeration).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                invalid:
+                  value:
+                    error: Invalid email or password.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotacion i sesionit (refresh-token → access-token i ri)
+      description: >
+        Lexon refresh-token-in VETËM nga cookie `httpOnly`. Bën rotacion atomik:
+        revokon të vjetrin, lëshon një të ri (cookie i ri) + access-token të ri.
+        Reuse i një token-i të revokuar → revokim i tërë familjes + 401.
+      operationId: refresh
+      security:
+        - refreshCookie: []
+      responses:
+        '200':
+          description: Access-token i ri në body; refresh-token i ri në `Set-Cookie`.
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshSuccess'
+        '401':
+          description: >
+            Refresh-token mungon / i pavlefshëm / i skaduar / reuse i detektuar.
+            Cookie pastrohet (`Set-Cookie` me skadim).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                missing:    { value: { error: Refresh token i mungon. } }
+                invalid:    { value: { error: Refresh token i pavlefshëm. } }
+                expired:    { value: { error: Refresh token i skaduar. } }
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout (idempotent)
+      description: >
+        Revokon refresh-token-in aktual dhe pastron cookie-n. Kthen 204 GJITHMONË,
+        edhe nëse token-i mungon ose është tashmë i revokuar (s'shërben si oracle).
+      operationId: logout
+      security:
+        - refreshCookie: []
+      responses:
+        '204':
+          description: Sesioni u mbyll (ose s'kishte sesion). Pa body.
+          headers:
+            Set-Cookie:
+              description: Cookie e refresh-token-it pastrohet.
+              schema:
+                type: string
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      summary: Profili i user-it aktual
+      operationId: me
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: User-i i autentifikuar.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          description: Access-token mungon / i pavlefshëm / i skaduar.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Kërko rivendosje password-i
+      description: >
+        Kthen GJITHMONË 200 me mesazh gjenerik, pavarësisht nëse emaili ekziston
+        (anti-enumeration). Email-i dërgohet fire-and-forget.
+      operationId: forgotPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+      responses:
+        '200':
+          description: Përgjigje gjenerike (e njëjtë në të dy rastet).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+              examples:
+                generic:
+                  value:
+                    message: Nëse ky email ekziston në sistem, do të merrni një link për rivendosjen e fjalëkalimit.
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/reset-password:
+    post:
+      tags: [Auth]
+      summary: Rivendos password-in me token
+      description: >
+        Token-i (64 hex) vjen nga linku i email-it. Sukses → ndryshon password-in DHE
+        revokon TË GJITHA refresh-token-at aktive (eviction i sesioneve). Çdo dështim
+        (token mungon/skaduar/përdorur) → i njëjti mesazh gjenerik 400.
+      operationId: resetPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '200':
+          description: Password-i u rivendos; sesionet e vjetra u revokuan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+              examples:
+                ok:
+                  value:
+                    message: Fjalëkalimi u rivendos me sukses.
+        '400':
+          description: Token i pavlefshëm/skaduar/përdorur (gjenerik) OSE password-i s'plotëson policy-n.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                invalidToken:
+                  value: { error: Linku është i pavlefshëm ose ka skaduar. }
+                weakPassword:
+                  value: { error: Password must contain uppercase, lowercase, and a number. }
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access-token i lëshuar nga /login, /register ose /refresh.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refresh_token
+      description: Refresh-token `httpOnly` (Path=/api/auth). Vendoset/rotohet nga serveri.
+
+  headers:
+    RetryAfter:
+      description: Sekonda deri kur mund të riprovoni (vetëm në 429).
+      schema:
+        type: integer
+      example: 512
+    RateLimit:
+      description: Gjendja e kuotës (draft-7).
+      schema:
+        type: string
+      example: limit=10, remaining=0, reset=512
+
+  responses:
+    ValidationError:
+      description: Input i pavlefshëm (express-validator) ose fusha të detyrueshme që mungojnë.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/ValidationErrors'
+              - $ref: '#/components/schemas/Error'
+          examples:
+            fieldErrors:
+              summary: Gabime per-fushë
+              value:
+                errors:
+                  - type: field
+                    msg: Valid email required
+                    path: email
+                    location: body
+            businessRule:
+              summary: Rregull biznesi
+              value:
+                error: Password must be at least 8 characters with uppercase, lowercase, and a number.
+    TooManyRequests:
+      description: Tejkalim i rate-limit-it (per-IP dhe/ose per-account).
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        RateLimit:
+          $ref: '#/components/headers/RateLimit'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            blocked:
+              value:
+                error: Too many failed login attempts. Please try again later.
+
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [companyName, companyEmail, name, email, password]
+      additionalProperties: false
+      properties:
+        companyName:    { type: string, maxLength: 200, examples: [Auto Kosova SH.P.K.] }
+        companyEmail:   { type: string, format: email, examples: [kontakt@autokosova.com] }
+        name:           { type: string, maxLength: 100, examples: [Filan Fisteku] }
+        email:          { type: string, format: email, examples: [admin@autokosova.com] }
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          writeOnly: true
+          description: Min 8 char, duhet të përmbajë shkronjë të madhe, të vogël dhe numër. NUK kthehet kurrë.
+          examples: [Passw0rd!Sigurt]
+        companyPhone:       { type: [string, 'null'], maxLength: 30 }
+        companyAddress:     { type: [string, 'null'], maxLength: 300 }
+        businessNumber:     { type: [string, 'null'], maxLength: 50 }
+        subscriptionPlan:   { type: string, maxLength: 50, default: basic }
+        subscriptionExpiry: { type: [string, 'null'], format: date-time }
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:    { type: string, format: email }
+        password: { type: string, maxLength: 128, writeOnly: true, description: NUK kthehet kurrë. }
+
+    ForgotPasswordRequest:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email }
+
+    ResetPasswordRequest:
+      type: object
+      required: [token, newPassword]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: 64 hex chars nga linku i email-it.
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+          writeOnly: true
+          description: I njëjti policy si register. NUK kthehet kurrë.
+
+    CompanyPublic:
+      type: object
+      properties:
+        id:    { type: string }
+        name:  { type: string }
+        email: { type: string, format: email }
+        phone:   { type: [string, 'null'] }
+        address: { type: [string, 'null'] }
+
+    UserPublic:
+      type: object
+      description: Përfaqësim PUBLIK i user-it — pa `password`/`passwordHash`, kurrë.
+      additionalProperties: false
+      properties:
+        id:        { type: string }
+        email:     { type: string, format: email }
+        name:      { type: string }
+        role:      { type: string, enum: [OWNER, STAFF] }
+        companyId: { type: string }
+        company:   { $ref: '#/components/schemas/CompanyPublic' }
+
+    AuthSuccess:
+      type: object
+      description: Lëshim sesioni. `token` është alias backward-compat i `accessToken`.
+      properties:
+        token:       { type: string, description: Access-token JWT (alias i accessToken). }
+        accessToken: { type: string, description: Access-token JWT. }
+        user:        { $ref: '#/components/schemas/UserPublic' }
+
+    RefreshSuccess:
+      type: object
+      description: Vetëm access-token i ri; refresh-token i ri vjen në cookie.
+      properties:
+        token:       { type: string }
+        accessToken: { type: string }
+
+    MeResponse:
+      type: object
+      properties:
+        user: { $ref: '#/components/schemas/UserPublic' }
+
+    Message:
+      type: object
+      properties:
+        message: { type: string }
+
+    Error:
+      type: object
+      description: Përgjigje standarde gabimi. `requestId` ndihmon korrelacionin me logs.
+      properties:
+        error:     { type: string }
+        requestId: { type: string }
+      required: [error]
+
+    ValidationErrors:
+      type: object
+      properties:
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              type:     { type: string }
+              msg:      { type: string }
+              path:     { type: string }
+              location: { type: string }
