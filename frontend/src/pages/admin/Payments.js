@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../components/Toast';
 import { formatDate } from '../../utils/format';
 import { Plus, CheckCircle, CreditCard } from '../../components/Icons';
 import Button from '../../components/ui/Button';
@@ -11,6 +12,7 @@ import { METHOD_LABELS, PAYMENT_STATUS_LABELS as STATUS_LABELS, STATUS_COLORS } 
 
 export default function Payments() {
   const { user } = useAuth();
+  const toast = useToast();
   const isOwner = user?.role === 'OWNER';
   const [payments, setPayments] = useState([]);
   const [reservations, setReservations] = useState([]);
@@ -39,8 +41,14 @@ export default function Payments() {
 
   const setStatus = (paymentId, status) => {
     api.patch(`/payments/${paymentId}`, { status })
-      .then((res) => setPayments((prev) => prev.map((p) => (p.id === res.data.id ? res.data : p))))
-      .catch((err) => alert(err.response?.data?.error || 'Update failed'));
+      .then((res) => {
+        setPayments((prev) => prev.map((p) => (p.id === res.data.id ? res.data : p)));
+        toast.success('Statusi i pagesës u përditësua.');
+      })
+      .catch((err) => {
+        console.error(err);
+        toast.error(err.response?.data?.error || 'Përditësimi i pagesës dështoi.');
+      });
   };
 
   const handleCreatePayment = (e) => {

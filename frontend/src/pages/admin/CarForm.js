@@ -4,6 +4,7 @@ import api from '../../api/client';
 import { Loader } from '../../components/Icons';
 import Button from '../../components/ui/Button';
 import Card from '../../components/ui/Card';
+import LoadingSpinner from '../../components/LoadingSpinner';
 import { FUEL_OPTIONS, TRANS_OPTIONS, STATUS_OPTIONS } from '../../constants';
 
 const initial = {
@@ -27,6 +28,9 @@ export default function CarForm() {
   const [form, setForm] = useState(initial);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  // Loading specifik për fetch-imin e të dhënave në edit mode (jo për submit).
+  // Default true në edit, false në create — që form-i bosh të mos blink-ojë para fetch.
+  const [loadingFetch, setLoadingFetch] = useState(isEdit);
 
   useEffect(() => {
     if (!isEdit) return;
@@ -43,9 +47,12 @@ export default function CarForm() {
           imageUrl: c.imageUrl || '',
         });
       })
-      .catch((err) => { if (err.name !== 'CanceledError') setError('Car not found'); });
+      .catch((err) => { if (err.name !== 'CanceledError') setError('Car not found'); })
+      .finally(() => setLoadingFetch(false));
     return () => controller.abort();
   }, [id, isEdit]);
+
+  if (loadingFetch) return <LoadingSpinner message="Duke ngarkuar makinën..." />;
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -63,7 +70,9 @@ export default function CarForm() {
       ...form,
       year: form.year || new Date().getFullYear(),
       currentKm: form.currentKm || 0,
-      serviceDueKm: form.serviceDueKm === '' ? null : parseInt(form.serviceDueKm, 10),
+      // undefined heqet automatikisht nga JSON.stringify → backend .optional() skip-on.
+      // null nuk është "absent" për express-validator → isInt() do dështonte → 400.
+      serviceDueKm: form.serviceDueKm === '' ? undefined : parseInt(form.serviceDueKm, 10),
       pricePerDay: parseFloat(form.pricePerDay) || 0,
     };
     const req = isEdit ? api.patch(`/cars/${id}`, payload) : api.post('/cars', payload);

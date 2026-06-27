@@ -1,6 +1,10 @@
 /**
  * Basic contract/PDF: open a new window with printable contract content,
  * user can use browser Print -> Save as PDF.
+ *
+ * @returns {boolean} true nëse dritarja u hap; false nëse popup-i u bllokua.
+ *   Caller (React component) e thërret me toast — funksioni mbetet plain JS
+ *   pa varësi React (s'ka akses te useToast).
  */
 import { formatDate } from './format';
 
@@ -8,10 +12,7 @@ export function printContract(reservation, company) {
   const r = reservation;
   const car = r.car || {};
   const win = window.open('', '_blank');
-  if (!win) {
-    alert('Please allow popups to print the contract.');
-    return;
-  }
+  if (!win) return false;
   win.document.write(`
 <!DOCTYPE html>
 <html>
@@ -47,4 +48,5 @@ export function printContract(reservation, company) {
 </html>
   `);
   win.document.close();
+  return true;
 }
