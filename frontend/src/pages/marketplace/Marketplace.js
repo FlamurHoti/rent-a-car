@@ -269,13 +269,10 @@ export default function Marketplace() {
           <div className="relative px-6 py-12 sm:px-12 sm:py-16 text-center">
             <h2 className="text-2xl sm:text-4xl font-extrabold text-white font-display">Gati per te nisur udhetimin?</h2>
             <p className="mt-3 text-primary-100 text-base sm:text-lg max-w-lg mx-auto">Gjeni ofertat me te mira te qirase ne Kosove. Rezervoni makinen tuaj per me pak se 2 minuta.</p>
-            <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
+            <div className="mt-8 flex items-center justify-center">
               <a href="#top" className="inline-flex items-center gap-2 rounded-xl bg-white px-6 py-3.5 text-base font-semibold text-primary-600 shadow-lg transition-all duration-300 hover:shadow-xl hover:scale-[1.02] active:scale-[0.98]">
                 <Search className="h-5 w-5" />Shiko makinat tani
               </a>
-              <Link to="/register" className="inline-flex items-center gap-2 rounded-xl border-2 border-white/30 px-6 py-3.5 text-base font-semibold text-white transition-all duration-300 hover:bg-white/10 hover:border-white/50">
-                <Building2 className="h-5 w-5" />Listo kompanine tende
-              </Link>
             </div>
           </div>
         </div>

@@ -31,6 +31,7 @@ const app    = require('../../src/app');
 const config = require('../../src/config');
 const { rawPrisma } = require('../../src/database');
 const { getTenantContext, getTenantContextOrNull, isBypassActive } = require('../../src/context/tenantContext');
+const { setupTestCompany } = require('../helpers/setupTestCompany');
 
 // ── Unique prefix so parallel test runs don't collide ──────────────────────
 const RUN_ID = `test_${Date.now()}`;
@@ -52,38 +53,30 @@ function authHeader(token) {
   return { Authorization: `Bearer ${token}` };
 }
 
-async function registerAndLogin(companyName, companyEmail, ownerName, ownerEmail, password) {
-  const res = await request(app)
-    .post('/api/auth/register')
-    .send({
-      companyName,
-      companyEmail,
-      name: ownerName,
-      email: ownerEmail,
-      password,
-    });
-  if (res.status !== 201) {
-    throw new Error(`Register failed (${res.status}): ${JSON.stringify(res.body)}`);
-  }
-  return res.body; // { token, user }
-}
-
 // ── Setup / Teardown ────────────────────────────────────────────────────────
 beforeAll(async () => {
   const pw = 'SecurePass1';
 
-  // Register Company A
-  const regA = await registerAndLogin(
-    `${RUN_ID} Company A`, coEmailA, 'Owner A', emailA, pw
-  );
+  // Mbjell Company A direkt në DB (bypass /register — i bllokuar single-admin).
+  const regA = await setupTestCompany({
+    companyName:  `${RUN_ID} Company A`,
+    companyEmail: coEmailA,
+    userName:     'Owner A',
+    userEmail:    emailA,
+    password:     pw,
+  });
   tokenA    = regA.token;
   userA     = regA.user;
   companyA  = regA.user.company;
 
-  // Register Company B
-  const regB = await registerAndLogin(
-    `${RUN_ID} Company B`, coEmailB, 'Owner B', emailB, pw
-  );
+  // Mbjell Company B direkt në DB
+  const regB = await setupTestCompany({
+    companyName:  `${RUN_ID} Company B`,
+    companyEmail: coEmailB,
+    userName:     'Owner B',
+    userEmail:    emailB,
+    password:     pw,
+  });
   tokenB    = regB.token;
   userB     = regB.user;
   companyB  = regB.user.company;
@@ -504,7 +497,9 @@ describe('Public marketplace endpoints (no auth required)', () => {
       .get(`/api/public/companies/${companyA.id}/cars`);
     expect([200, 404]).toContain(res.status);
     if (res.status === 200) {
-      const ids = res.body.map(c => c.id);
+      // Endpoint-i kthen {company, cars} (kontratë me frontend CompanyCatalog).
+      expect(Array.isArray(res.body.cars)).toBe(true);
+      const ids = res.body.cars.map(c => c.id);
       expect(ids).not.toContain(carB.id);
     }
   });

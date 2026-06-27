@@ -1,10 +1,13 @@
 import React from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import ErrorBoundary from './components/ErrorBoundary';
+import { ToastProvider } from './components/Toast';
 import AdminLayout from './components/layout/AdminLayout';
 import MarketplaceLayout from './components/layout/MarketplaceLayout';
 import Login from './pages/auth/Login';
-import Register from './pages/auth/Register';
+import ForgotPassword from './pages/auth/ForgotPassword';
+import ResetPassword from './pages/auth/ResetPassword';
 import Dashboard from './pages/admin/Dashboard';
 import Cars from './pages/admin/Cars';
 import CarForm from './pages/admin/CarForm';
@@ -33,7 +36,10 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
-      <Route path="/register" element={<Register />} />
+      {/* Single-admin mode: regjistrimi publik është mbyllur — /register redirekton në /login. */}
+      <Route path="/register" element={<Navigate to="/login" replace />} />
+      <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/marketplace" element={<MarketplaceLayout />}>
         <Route index element={<Marketplace />} />
         <Route path=":companyId" element={<CompanyCatalog />} />
@@ -63,9 +69,15 @@ function AppRoutes() {
 }
 
 export default function App() {
+  // ErrorBoundary jashtë: kap edhe gabime në provider-at. ToastProvider para
+  // AuthProvider që toast-i të jetë i disponueshëm te të gjitha consumer-at.
   return (
-    <AuthProvider>
-      <AppRoutes />
-    </AuthProvider>
+    <ErrorBoundary>
+      <ToastProvider>
+        <AuthProvider>
+          <AppRoutes />
+        </AuthProvider>
+      </ToastProvider>
+    </ErrorBoundary>
   );
 }

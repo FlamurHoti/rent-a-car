@@ -6,13 +6,18 @@ import Button from '../../components/ui/Button';
 import Card from '../../components/ui/Card';
 import LoadingSpinner from '../../components/LoadingSpinner';
 import EmptyState from '../../components/EmptyState';
+import ConfirmModal from '../../components/ConfirmModal';
+import { useToast } from '../../components/Toast';
 import { CAR_STATUS_LABELS as STATUS_LABELS, FUEL_LABELS as FUEL, TRANS_LABELS as TRANS, STATUS_COLORS } from '../../constants';
 
 export default function Cars() {
+  const toast = useToast();
   const [cars, setCars] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  // { id, plate } | null — kur jo-null, ConfirmModal është i hapur për këtë makinë.
+  const [confirmTarget, setConfirmTarget] = useState(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -21,14 +26,33 @@ export default function Cars() {
     if (statusFilter) params.status = statusFilter;
     api.get('/cars', { params, signal: controller.signal })
       .then((res) => setCars(res.data))
-      .catch((err) => { if (err.name !== 'CanceledError') console.error(err); })
+      .catch((err) => {
+        if (err.name !== 'CanceledError') {
+          console.error(err);
+          toast.error(err.response?.data?.error || 'Ngarkimi i makinave dështoi.');
+        }
+      })
       .finally(() => setLoading(false));
     return () => controller.abort();
-  }, [search, statusFilter]);
+  }, [search, statusFilter, toast]);
 
   const handleDelete = (id, plate) => {
-    if (!window.confirm(`Delete car ${plate}?`)) return;
-    api.delete(`/cars/${id}`).then(() => setCars((c) => c.filter((x) => x.id !== id))).catch(console.error);
+    setConfirmTarget({ id, plate });
+  };
+
+  const confirmDelete = () => {
+    const target = confirmTarget;
+    if (!target) return;
+    setConfirmTarget(null);
+    api.delete(`/cars/${target.id}`)
+      .then(() => {
+        setCars((c) => c.filter((x) => x.id !== target.id));
+        toast.success(`Makina ${target.plate} u fshi.`);
+      })
+      .catch((err) => {
+        console.error(err);
+        toast.error(err.response?.data?.error || 'Fshirja e makinës dështoi.');
+      });
   };
 
   if (loading) {
@@ -122,6 +146,17 @@ export default function Cars() {
       </div>
 
       {cars.length === 0 && <EmptyState Icon={Car} message="No cars. Add your first car." />}
+
+      <ConfirmModal
+        open={!!confirmTarget}
+        title="Fshini makinën?"
+        message={confirmTarget ? `Targa ${confirmTarget.plate}. Ky veprim nuk mund të zhbëhet.` : ''}
+        confirmLabel="Fshi"
+        cancelLabel="Anulo"
+        destructive
+        onConfirm={confirmDelete}
+        onCancel={() => setConfirmTarget(null)}
+      />
     </div>
   );
 }

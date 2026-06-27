@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
-import { Car, ChevronRight, MapPin, Phone, Mail } from '../Icons';
+import { Car, MapPin, Phone, Mail } from '../Icons';
 
 export default function MarketplaceLayout() {
   const location = useLocation();
@@ -9,7 +9,7 @@ export default function MarketplaceLayout() {
   return (
     <div className="min-h-screen bg-[#fafafa]">
       <header className="sticky top-0 z-50 glass animate-fade-in-down">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center px-4 py-3 sm:px-6">
           <Link to="/marketplace" className="group flex items-center gap-2.5 transition duration-300">
             <span className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-white shadow-lg shadow-primary-500/30 transition-all duration-300 group-hover:shadow-primary-500/50 group-hover:scale-105">
               <Car className="h-5 w-5" />
@@ -22,12 +22,6 @@ export default function MarketplaceLayout() {
               <span className="text-lg font-bold text-slate-900 font-display">RentKS</span>
               <span className="hidden sm:block text-[10px] leading-none text-slate-400 font-medium -mt-0.5">Rent-a-Car Kosova</span>
             </div>
-          </Link>
-          <Link to="/login"
-            className="group flex items-center gap-1.5 rounded-full bg-gradient-to-r from-primary-600 to-primary-500 px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-primary-500/25 transition-all duration-300 hover:shadow-primary-500/40 hover:scale-[1.02] active:scale-[0.98]">
-            <span className="hidden sm:inline">Per kompani</span>
-            <span className="sm:hidden">Hyr</span>
-            <ChevronRight className="h-3.5 w-3.5 transition-transform duration-300 group-hover:translate-x-0.5" />
           </Link>
         </div>
       </header>
@@ -54,8 +48,6 @@ export default function MarketplaceLayout() {
               <h4 className="text-sm font-semibold text-white mb-4">Linqe te shpejta</h4>
               <ul className="space-y-2.5 text-sm">
                 <li><Link to="/marketplace" className="hover:text-white transition-colors">Shiko makinat</Link></li>
-                <li><Link to="/login" className="hover:text-white transition-colors">Hyrje per kompani</Link></li>
-                <li><Link to="/register" className="hover:text-white transition-colors">Regjistro kompanine</Link></li>
               </ul>
             </div>
             <div>

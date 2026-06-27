@@ -9,28 +9,57 @@ import Button from '../../components/ui/Button';
 import Card from '../../components/ui/Card';
 import LoadingSpinner from '../../components/LoadingSpinner';
 import EmptyState from '../../components/EmptyState';
+import ConfirmModal from '../../components/ConfirmModal';
+import { useToast } from '../../components/Toast';
 import { RESERVATION_STATUS_LABELS as STATUS_LABELS, STATUS_COLORS } from '../../constants';
 
 
 export default function Reservations() {
   const { user } = useAuth();
+  const toast = useToast();
   const [reservations, setReservations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
+  // { id, name } | null
+  const [confirmTarget, setConfirmTarget] = useState(null);
 
   useEffect(() => {
     const controller = new AbortController();
     const params = statusFilter ? { status: statusFilter } : {};
     api.get('/reservations', { params, signal: controller.signal })
       .then((res) => setReservations(res.data))
-      .catch((err) => { if (err.name !== 'CanceledError') console.error(err); })
+      .catch((err) => {
+        if (err.name !== 'CanceledError') {
+          console.error(err);
+          toast.error(err.response?.data?.error || 'Ngarkimi i rezervimeve dështoi.');
+        }
+      })
       .finally(() => setLoading(false));
     return () => controller.abort();
-  }, [statusFilter]);
+  }, [statusFilter, toast]);
 
   const handleDelete = (id, name) => {
-    if (!window.confirm(`Delete reservation for ${name}?`)) return;
-    api.delete(`/reservations/${id}`).then(() => setReservations((r) => r.filter((x) => x.id !== id))).catch(console.error);
+    setConfirmTarget({ id, name });
+  };
+
+  const confirmDelete = () => {
+    const target = confirmTarget;
+    if (!target) return;
+    setConfirmTarget(null);
+    api.delete(`/reservations/${target.id}`)
+      .then(() => {
+        setReservations((r) => r.filter((x) => x.id !== target.id));
+        toast.success(`Rezervimi për ${target.name} u fshi.`);
+      })
+      .catch((err) => {
+        console.error(err);
+        toast.error(err.response?.data?.error || 'Fshirja e rezervimit dështoi.');
+      });
+  };
+
+  const handlePrint = (r) => {
+    const ok = printContract(r, user?.company);
+    if (!ok) toast.error('Lejoni popup-et e shfletuesit për të printuar kontratën.');
   };
 
   if (loading) return <LoadingSpinner message="Loading reservations..." />;
@@ -80,7 +109,7 @@ export default function Reservations() {
                       Edit
                     </Button>
                   </Link>
-                  <Button variant="ghost" size="sm" onClick={() => printContract(r, user?.company)} className="gap-1 group/print">
+                  <Button variant="ghost" size="sm" onClick={() => handlePrint(r)} className="gap-1 group/print">
                     <FileText className="h-3.5 w-3.5 transition-transform duration-200 group-hover/print:scale-110" />
                     Print contract
                   </Button>
@@ -98,6 +127,17 @@ export default function Reservations() {
       </div>
 
       {reservations.length === 0 && <EmptyState Icon={Calendar} message="No reservations." />}
+
+      <ConfirmModal
+        open={!!confirmTarget}
+        title="Fshini rezervimin?"
+        message={confirmTarget ? `Klienti: ${confirmTarget.name}. Ky veprim nuk mund të zhbëhet.` : ''}
+        confirmLabel="Fshi"
+        cancelLabel="Anulo"
+        destructive
+        onConfirm={confirmDelete}
+        onCancel={() => setConfirmTarget(null)}
+      />
     </div>
   );
 }

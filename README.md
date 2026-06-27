@@ -23,14 +23,10 @@ A full-stack multi-tenant car rental management system built for the Kosovo mark
 
 ## Overview
 
-| Metric | Value |
-|--------|-------|
-| Backend files | 32 JS files, 1,295 lines |
-| Frontend files | 27 JS files, 2,723 lines |
-| API endpoints | 27 |
-| React pages/components | 19 |
-| Database models | 6 |
-| Prisma indexes | 16 |
+Multi-tenant SaaS për menaxhim të kompanive me qira makinash në Kosovë.
+Çdo kompani regjistrohet, menaxhon flotën dhe pranon rezervime nga marketplace
+publik. Të dhënat e secilës kompani janë të izoluara nga të tjerat në 4 shtresa
+(ALS context, Prisma extension, RLS Postgres, controller filters).
 
 ### What it does
 
@@ -50,8 +46,8 @@ A full-stack multi-tenant car rental management system built for the Kosovo mark
 | Node.js | 19.3 | JavaScript runtime |
 | Express.js | 4.22 | REST API framework |
 | Prisma ORM | 5.22 | Database ORM with type-safe queries |
-| SQLite | — | Local development database |
-| PostgreSQL | — | Production database (Neon) |
+| PostgreSQL | 16 | Database (Neon serverless, both dev and prod) |
+| pino | 9.x | Structured JSON logging + request correlation |
 | JSON Web Token | 9.0 | Stateless authentication |
 | bcryptjs | 2.4 | Password hashing (10 salt rounds) |
 | express-validator | 7.3 | Input validation and sanitization |
@@ -131,8 +127,8 @@ rent-a-car/
 ├── backend/
 │   ├── prisma/
 │   │   ├── schema.prisma          # Database schema (6 models)
-│   │   ├── seed.js                # Database seeder
-│   │   └── dev.db                 # SQLite database (dev)
+│   │   ├── migrations/            # Versioned Prisma migrations
+│   │   └── seed.js                # Database seeder
 │   ├── src/
 │   │   ├── app.js                 # Express app setup (helmet, cors, json, routes)
 │   │   ├── server.js              # HTTP server entry point
@@ -343,21 +339,56 @@ Optimized for multi-tenant queries, availability checks, and date range filterin
 
 ## Authentication & Authorization
 
-### JWT Flow
+### Token Flow (access + refresh)
+
+Sesionet janë çift token-ash: access i shkurtër në Authorization header (15m default)
+dhe refresh i gjatë i ruajtur si **SHA-256 hash** në DB + dërguar si **httpOnly cookie**
+(30d default). Refresh-i rotacionohet në çdo përdorim; reuse detection revokon
+gjithë familjen e tokeneve nëse zbulohet ripërdorim i një token-i të rotuar.
 
 ```
-Login (email + password)
-  → bcrypt.compare (10 rounds)
-  → jwt.sign({ userId, companyId, role }, secret, { expiresIn: '7d' })
-  → Token returned to client
-
-Every request:
-  → Authorization: Bearer <token>
-  → jwt.verify(token, secret)
-  → prisma.user.findUnique(decoded.userId) — verifies user still exists in DB
-  → req.user = user (from DB, not token)
-  → req.companyId = user.companyId (from DB, not token)
+            ┌──────────┐                          ┌─────────┐
+LOGIN  ──→  │  Server  │  ── access (header)  ──→ │ Client  │
+            │          │  ── refresh (cookie) ──→ │         │
+            └──────────┘                          └─────────┘
+                                  ↓
+                          access skadon (15m)
+                                  ↓
+            ┌──────────┐  ── refresh (cookie auto)  ┌─────────┐
+REFRESH ──→ │  Server  │                       ───→ │ Client  │
+            │  rotates │  ── access i ri        ───→│         │
+            │  + revok │  ── refresh i ri (cookie) →│         │
+            └──────────┘
+                                  ↓
+                        klient logout / sulm
+                                  ↓
+            ┌──────────┐                          ┌─────────┐
+LOGOUT  ──→ │  Server  │  ── cookie cleared    ──→│ Client  │
+            │  revokes │                          └─────────┘
+            └──────────┘
 ```
+
+**Access token** — JWT i nënshkruar me HS256, payload `{userId, companyId, role}`.
+Verifyer-i ringarkon user-in nga DB (`companyId` nga DB, jo nga claim).
+
+**Refresh token** — random 32-byte i hash-uar me SHA-256 për lookup deterministik
+(jo bcrypt — kostoja s'ka kuptim për entropi 256-bit). Cookie `refresh_token` me
+`HttpOnly`, `SameSite=None`+`Secure` në prod, `Path=/api/auth`.
+
+**Rotacion atomik** — `POST /auth/refresh` revokon vjetrin + krijon të riun në
+një transaksion Prisma. Familja (`familyId`) ndahet ndër zinxhirin e gjithë
+rotacioneve.
+
+**Reuse detection** — nëse vjen një refresh-token që ka `revokedAt != null` (i
+rotuar tashmë), serveri revokon TËRË familjen me një `updateMany WHERE familyId`
+— sinjal vjedhjeje. User-i përjashtohet nga të gjitha sesionet aktive.
+
+### Single-admin mode
+
+Aplikacioni operon me **një user OWNER të vetëm** (admin). `POST /auth/register`
+publik është bllokuar pas user-it të parë (403). Klientët përdorin marketplace
+publik **anonim** — pa llogari, vetëm emër + telefon. Identiteti i admin-it
+dokumentohet te env-i me `ADMIN_EMAIL`.
 
 ### RBAC
 
@@ -383,13 +414,15 @@ Every request:
 |-----------|---------------|
 | SQL Injection | Prisma ORM — 100% parameterized queries |
 | XSS | React auto-escaping + `esc()` in email templates |
-| CSRF | JWT in Authorization header (not cookies) |
-| Brute force | Rate limiting: 60/min global, 20/15min auth, 10/hr booking |
+| CSRF | Access JWT në header (jo cookie); refresh në `SameSite=None+Secure` cookie kufizuar te `Path=/api/auth` |
+| Token theft | Refresh rotacion + reuse detection → revokim familjeje me `updateMany WHERE familyId` |
+| XSS token exfiltration | Refresh-token i papërcepueshëm nga JS (`HttpOnly`); ruhet si SHA-256 hash në DB |
+| Brute force | Rate limiting: 60/min global, 20/15min auth, 60/min refresh, 10/hr booking |
 | DDoS | express-rate-limit on all `/api/*` routes |
 | Clickjacking | helmet `X-Frame-Options: DENY` |
 | MIME sniffing | helmet `X-Content-Type-Options: nosniff` |
 | Mass assignment | Field whitelist in carController |
-| CORS | Single allowed origin, `credentials: true` |
+| CORS | Origin allow-list nga `CORS_ORIGINS` (jo "*"), `credentials: true` |
 | Input validation | express-validator on all routes |
 | JSON body limit | `express.json({ limit: '1mb' })` |
 
@@ -425,41 +458,86 @@ Every API call uses `AbortController` to prevent memory leaks on unmount.
 
 ## Deployment
 
+### Neon (Database) — bëhet i pari
+
+1. Krijo projekt te [neon.tech](https://neon.tech).
+2. Kopjo **TWO** connection strings nga dashboard-i:
+   - **Pooled** (përmban `-pooler` te host) → `DATABASE_URL` (për runtime).
+   - **Direct** (pa `-pooler`) → `DIRECT_URL` (vetëm për `prisma migrate`).
+3. Të dyja kërkojnë `?sslmode=require`.
+
 ### Render (Backend)
 
-- Build: `npm install && prisma generate && prisma db push`
-- Start: `node src/server.js`
+| Setting | Value |
+|---------|-------|
+| Build command | `npm install && npx prisma generate && npx prisma migrate deploy` |
+| Start command | `node src/server.js` |
+| Env vars (kritike) | `DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET`, `ADMIN_EMAIL`, `FRONTEND_URL`, `CORS_ORIGINS`, `NODE_ENV=production` |
+| Env vars (opsionale) | `JWT_ACCESS_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_DAYS`, `SMTP_*`, `LOG_LEVEL`, `ENABLE_RLS` |
+
+Logjet në Render Logs janë JSON i strukturuar (pino) — filtrim/search nga `requestId`.
 
 ### Vercel (Frontend)
 
-- Framework: Create React App
-- Rewrites: `/(.*) → /index.html` (SPA routing)
+| Setting | Value |
+|---------|-------|
+| Framework | Create React App |
+| Rewrites | `/(.*) → /index.html` (SPA routing) |
+| Env var | `REACT_APP_API_URL=https://<render-url>/api` |
 
-### Neon (Database)
+### Cross-domain cookie checklist (Vercel ↔ Render)
 
-- PostgreSQL serverless with connection pooling
+Refresh-cookie funksionon ndër-domain VETËM kur të gjitha këto janë në vend:
 
-> **Note:** Change `provider = "sqlite"` to `provider = "postgresql"` in schema.prisma before deploying.
+- **HTTPS në të dy anët** — `SameSite=None` kërkon `Secure`. Mbi HTTP browser-i
+  s'e dërgon cookie-n. Lokalisht, përdor `http://localhost:3000` te dev (cookie
+  bie automatikisht në `SameSite=Lax` + `Secure=false`).
+- **`CORS_ORIGINS` përfshin origin-in e saktë** — me skemë + host pa trailing
+  slash (p.sh. `https://app.vercel.app`). Lista është `Set` strikt; mismatch → 403.
+- **Axios `withCredentials: true`** te klienti — pa të, browser-i s'e dërgon cookie.
+- **`trust proxy` aktiv** te Express — Render është pas reverse proxy; pa të
+  `req.secure=false` dhe cookie Secure refuzohet.
+
+**Sekuenca tipike e gabimeve**:
+
+| Simptomë | Shkak likely | Fix |
+|---|---|---|
+| `/auth/refresh` kthen 401 me cookie present në DevTools | `Path` mismatch (cookie set me `/api/auth` por kërkesa në `/auth`) | Verifikoj `REACT_APP_API_URL` përfshin `/api` |
+| Set-Cookie në response por cookie s'shfaqet në storage | Origin jo në allow-list → CORS heq cookie | Shto te `CORS_ORIGINS` |
+| Cookie shfaqet por s'dërgohet në kërkesa pasuese | `withCredentials` mungon te axios | Shto `withCredentials: true` te `api/client.js` |
+| Locally OK, prod fail me "blocked by CORS" | Vercel domain ndryshe nga `FRONTEND_URL`/`CORS_ORIGINS` | Shto Vercel preview URL te `CORS_ORIGINS` |
 
 ---
 
 ## Getting Started
 
+I ekzekutueshëm fjalë-për-fjalë. Kërkesat: Node.js ≥18, llogari Neon (free).
+
 ```bash
-# Clone
+# 1. Clone
 git clone https://github.com/FlamurHoti/rent-a-car.git
 cd rent-a-car
 
-# Backend
+# 2. Backend — env
 cd backend
 cp .env.example .env
+# Hap .env dhe vendos DATABASE_URL + DIRECT_URL nga Neon (shih Deployment më lart).
+# Gjenero JWT_SECRET:  node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+# Vendose te JWT_SECRET në .env.
+
+# 3. Backend — dependencies + skema
 npm install
 npx prisma generate
-npx prisma db push
+npx prisma migrate deploy    # aplikon migracionet ekzistuese te Neon
+
+# (Opsionale) Të dhëna test:
+# npx prisma db seed
+
+# 4. Nis backend në dev (auto-restart, pino-pretty logs)
 npm run dev
 
-# Frontend (new terminal)
-cd frontend
+# 5. Frontend (terminal i ri)
+cd ../frontend
 npm install
 npm start
 ```
@@ -468,7 +546,9 @@ npm start
 |-----|---------|
 | http://localhost:3000 | Marketplace |
 | http://localhost:3000/login | Admin login |
-| http://localhost:5000 | Backend API |
+| http://localhost:5000/api/health | Backend liveness check |
+
+**Diagnostikë**: nëse backend dështon te nisja me mesazh `[config] Server NUK mund të niset`, lexo numërimin e gabimeve dhe plotëso vars në `.env` (referenca: `.env.example`).
 
 ---
 
@@ -476,15 +556,24 @@ npm start
 
 ### Backend (`backend/.env`)
 
+Server-i bën **validim fail-fast** te startup-i: nëse mungon një var kritike,
+process exits me mesazh të qartë (jo crash misterioz më vonë).
+
 | Variable | Description | Required |
 |----------|-------------|----------|
-| `DATABASE_URL` | `file:./dev.db` (dev) or `postgresql://...` (prod) | Yes |
-| `JWT_SECRET` | Min 32 character random string | Yes |
-| `JWT_EXPIRES_IN` | Token lifetime (default: `7d`) | No |
+| `DATABASE_URL` | Neon pooled connection (`postgresql://...-pooler.../...?sslmode=require`) | **Yes** |
+| `DIRECT_URL` | Neon direct connection (vetëm për `prisma migrate`, jo runtime) | Migrate only |
+| `JWT_SECRET` | Min 32 character random string. Gjenero: `openssl rand -hex 32` | **Yes** |
+| `JWT_ACCESS_EXPIRES_IN` | Access token lifetime (default: `15m`) | No |
+| `JWT_REFRESH_EXPIRES_DAYS` | Refresh token jeta në ditë (default: `30`) | No |
+| `ADMIN_EMAIL` | Emaili i admin-it të vetëm (single-admin mode). Normalizohet automatikisht. | **Yes (prod)** |
 | `PORT` | Server port (default: `5000`) | No |
-| `NODE_ENV` | `development` or `production` | No |
-| `FRONTEND_URL` | CORS origin (default: `http://localhost:3000`) | Yes (prod) |
-| `SMTP_HOST` | SMTP server for emails | No |
+| `NODE_ENV` | `development` or `production` (default: `development`) | No |
+| `FRONTEND_URL` | CORS origin dev fallback (`http://localhost:3000`) + default i `CORS_ORIGINS` | **Yes (prod)** |
+| `CORS_ORIGINS` | Allow-list origin-ash (presje-i ndarë) për kërkesa me credentials. Default: vlera e `FRONTEND_URL` | **Yes (prod, multi-origin)** |
+| `LOG_LEVEL` | `debug` / `info` / `warn` / `error` (default: debug dev, info prod) | No |
+| `ENABLE_RLS` | `true` aktivizon Postgres RLS (Layer 3 i tenant isolation) | No |
+| `SMTP_HOST` | SMTP server — pa to, email-et logohen SKIPPED, server vazhdon | No |
 | `SMTP_PORT` | SMTP port (default: `587`) | No |
 | `SMTP_USER` | SMTP username | No |
 | `SMTP_PASS` | SMTP password | No |

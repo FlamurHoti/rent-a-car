@@ -66,7 +66,12 @@ export default function Login() {
                 className="w-full mt-2 rounded-xl border border-white/10 bg-white/[0.06] px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary-400/40 focus:border-primary-400/50 transition-all duration-200 hover:bg-white/[0.08]" />
             </label>
             <label className="block animate-fade-in-up">
-              <span className="text-sm font-medium text-slate-300">Fjalekalimi</span>
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-medium text-slate-300">Fjalekalimi</span>
+                <Link to="/forgot-password" className="text-xs text-primary-300 hover:text-primary-200 transition-colors">
+                  Harruat fjalëkalimin?
+                </Link>
+              </div>
               <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password"
                 className="w-full mt-2 rounded-xl border border-white/10 bg-white/[0.06] px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary-400/40 focus:border-primary-400/50 transition-all duration-200 hover:bg-white/[0.08]" />
             </label>
@@ -77,12 +82,6 @@ export default function Login() {
               </button>
             </div>
           </form>
-          <p className="mt-8 text-center text-sm text-slate-400 animate-fade-in" style={{ animationDelay: '500ms' }}>
-            I ri ketu?{' '}
-            <Link to="/register" className="font-semibold text-primary-300 transition-all duration-300 hover:text-primary-200">
-              Regjistro kompanine tende
-            </Link>
-          </p>
         </div>
       </div>
     </div>

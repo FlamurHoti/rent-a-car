@@ -4,6 +4,7 @@ import api from '../../api/client';
 import { Loader } from '../../components/Icons';
 import Button from '../../components/ui/Button';
 import Card from '../../components/ui/Card';
+import LoadingSpinner from '../../components/LoadingSpinner';
 
 const STATUS_OPTIONS = ['PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED'];
 
@@ -25,6 +26,8 @@ export default function ReservationForm() {
   const [cars, setCars] = useState([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  // Edit mode: pres derisa rezervimi të vijë para se të rendero-j form-in.
+  const [loadingFetch, setLoadingFetch] = useState(isEdit);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -37,16 +40,21 @@ export default function ReservationForm() {
   useEffect(() => {
     if (!isEdit) return;
     const controller = new AbortController();
-    api.get(`/reservations/${id}`, { signal: controller.signal }).then((res) => {
-      const r = res.data;
-      setForm({
-        carId: r.carId, customerName: r.customerName, customerPhone: r.customerPhone,
-        startDate: r.startDate.slice(0, 10), endDate: r.endDate.slice(0, 10),
-        notes: r.notes || '', status: r.status,
-      });
-    }).catch((err) => { if (err.name !== 'CanceledError') setError('Reservation not found'); });
+    api.get(`/reservations/${id}`, { signal: controller.signal })
+      .then((res) => {
+        const r = res.data;
+        setForm({
+          carId: r.carId, customerName: r.customerName, customerPhone: r.customerPhone,
+          startDate: r.startDate.slice(0, 10), endDate: r.endDate.slice(0, 10),
+          notes: r.notes || '', status: r.status,
+        });
+      })
+      .catch((err) => { if (err.name !== 'CanceledError') setError('Reservation not found'); })
+      .finally(() => setLoadingFetch(false));
     return () => controller.abort();
   }, [id, isEdit]);
+
+  if (loadingFetch) return <LoadingSpinner message="Duke ngarkuar rezervimin..." />;
 
   const handleChange = (e) => {
     setForm((f) => ({ ...f, [e.target.name]: e.target.value }));

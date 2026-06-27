@@ -58,7 +58,10 @@ const verifyJWT = async (req, res, next) => {
         } catch (rlsErr) {
           // Non-fatal: Layer 2 (Prisma extension) still enforces isolation.
           // Log so you know RLS is degraded.
-          console.error('[RLS] set_config failed:', rlsErr.message);
+          (req.log || require('../utils/logger')).error(
+            { event: 'rls_set_config_failed', err: rlsErr },
+            'RLS set_config failed — Layer 3 degraded, Layer 2 still active'
+          );
         }
       }
 

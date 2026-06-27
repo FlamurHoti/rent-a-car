@@ -7,6 +7,19 @@ import { FUEL_LABELS as FUEL, TRANS_LABELS as TRANS } from '../../constants';
 
 const PHONE_REGEX = /^\+?[0-9\s\-(). ]{7,20}$/;
 
+// URL search-params mund të vijnë në formë datetime-local (YYYY-MM-DDTHH:mm)
+// nga faqet e mëparshme; reduktoji në YYYY-MM-DD për <input type="date">.
+function toDateOnly(s) {
+  return s && s.length >= 10 ? s.slice(0, 10) : (s || '');
+}
+
+function daysBetween(start, end) {
+  if (!start || !end) return 0;
+  const s = new Date(start), e = new Date(end);
+  if (isNaN(s) || isNaN(e) || e <= s) return 0;
+  return Math.max(1, Math.ceil((e - s) / 86_400_000));
+}
+
 export default function BookCar() {
   const { companyId, carId } = useParams();
   const [searchParams] = useSearchParams();
@@ -19,219 +32,238 @@ export default function BookCar() {
   const [termsAccepted, setTermsAccepted] = useState(false);
 
   const [form, setForm] = useState({
-    customerName: '', customerPhone: '', customerEmail: '',
-    startDate: searchParams.get('startDate') || '', endDate: searchParams.get('endDate') || '', notes: '',
+    customerName:  '',
+    customerPhone: '',
+    customerEmail: '',
+    startDate:     toDateOnly(searchParams.get('startDate') || ''),
+    endDate:       toDateOnly(searchParams.get('endDate')   || ''),
+    notes:         '',
   });
 
   const loadCar = useCallback((signal) => {
     setLoading(true); setError(null);
     apiPublic.get(`/public/companies/${companyId}/cars/${carId}`, { signal })
       .then((res) => setData(res.data))
-      .catch((err) => { if (err.name !== 'CanceledError') setError(err.response?.data?.error || 'Gabim ne rrjet.'); })
+      .catch((err) => { if (err.name !== 'CanceledError') setError(err.response?.data?.error || 'Gabim në rrjet.'); })
       .finally(() => setLoading(false));
   }, [companyId, carId]);
 
-  useEffect(() => { const c = new AbortController(); loadCar(c.signal); return () => c.abort(); }, [loadCar]);
+  useEffect(() => {
+    const c = new AbortController();
+    loadCar(c.signal);
+    return () => c.abort();
+  }, [loadCar]);
 
-  const handleSubmit = async (e) => {
+  // ── Date validation (live, e butë) ──────────────────────────────────────────
+  const today = new Date().toISOString().slice(0, 10);
+  const days = daysBetween(form.startDate, form.endDate);
+  const datesInPast    = !!form.startDate && form.startDate < today;
+  const datesInverted  = !!form.startDate && !!form.endDate && form.endDate <= form.startDate;
+  const datesValid     = days > 0 && !datesInPast && !datesInverted;
+
+  // Çmimi total live për UX. Server-i ribllogarit dhe është burimi i vërtetës —
+  // ky është vetëm preview.
+  const total = data.car && datesValid ? Number(data.car.pricePerDay) * days : 0;
+
+  const handleSubmit = (e) => {
     e.preventDefault(); setSubmitError(null);
     if (!form.customerName.trim() || !form.customerPhone.trim() || !form.startDate || !form.endDate)
-      return setSubmitError('Ju lutem plotesoni emrin, telefonin, dhe datat.');
+      return setSubmitError('Ju lutem plotësoni emrin, telefonin dhe datat.');
     if (!PHONE_REGEX.test(form.customerPhone.trim()))
-      return setSubmitError('Numri i telefonit nuk eshte i vlefshem.');
-    if (new Date(form.startDate) >= new Date(form.endDate))
-      return setSubmitError('Data e kthimit duhet te jete pas dates se marrjes.');
-    if (!termsAccepted) return setSubmitError('Pranoni kushtet per te vazhduar.');
+      return setSubmitError('Numri i telefonit nuk është i vlefshëm.');
+    if (!datesValid)
+      return setSubmitError('Datat nuk janë të vlefshme. Kontrolloni periudhën.');
+    if (!termsAccepted)
+      return setSubmitError('Pranoni kushtet për të vazhduar.');
+
     setSubmitting(true);
     apiPublic.post('/public/reservations', {
-      companyId, carId, customerName: form.customerName.trim(), customerPhone: form.customerPhone.trim(),
-      customerEmail: form.customerEmail.trim() || undefined, startDate: form.startDate, endDate: form.endDate, notes: form.notes.trim() || undefined,
+      companyId, carId,
+      customerName:  form.customerName.trim(),
+      customerPhone: form.customerPhone.trim(),
+      customerEmail: form.customerEmail.trim() || undefined,
+      startDate:     form.startDate,
+      endDate:       form.endDate,
+      notes:         form.notes.trim() || undefined,
     }).then((res) => setReservation(res.data))
-      .catch((err) => setSubmitError(err.response?.data?.error || 'Rezervimi deshtoi.'))
+      .catch((err) => setSubmitError(err.response?.data?.error || 'Rezervimi dështoi. Provoni përsëri.'))
       .finally(() => setSubmitting(false));
   };
 
-  if (loading) return <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4"><Loader className="h-10 w-10 animate-spin text-primary-500" /><p className="text-sm text-slate-400">Duke ngarkuar...</p></div>;
+  // ── Loading ─────────────────────────────────────────────────────────────────
+  if (loading) return (
+    <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4">
+      <Loader className="h-10 w-10 animate-spin text-primary-500" />
+      <p className="text-sm text-slate-400 animate-pulse-soft">Duke ngarkuar...</p>
+    </div>
+  );
+
+  // ── Error ───────────────────────────────────────────────────────────────────
   if (error || !data.car) return (
     <div className="max-w-md mx-auto text-center py-20 animate-scale-in">
-      <p className="text-red-500 mb-4">{error || 'Makina nuk u gjet.'}</p>
+      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 mx-auto mb-4">
+        <Car className="h-8 w-8 text-slate-300" />
+      </div>
+      <p className="text-lg font-semibold text-slate-700 mb-1">
+        {error ? 'Diçka shkoi keq' : 'Makina nuk u gjet'}
+      </p>
+      <p className="text-sm text-slate-400 mb-6">
+        {error || 'Mund të jetë rezervuar tashmë ose hequr nga kompania.'}
+      </p>
       <div className="flex justify-center gap-2">
-        {error && <Button onClick={loadCar} variant="ghost">Provo perseri</Button>}
-        <Link to={`/marketplace/${companyId}`}><Button variant="secondary">Kthehu</Button></Link>
+        {error && <Button onClick={loadCar} variant="ghost">Provo përsëri</Button>}
+        <Link to={`/marketplace/${companyId}`}><Button variant="secondary">Kthehu te kompania</Button></Link>
       </div>
     </div>
   );
 
-  // ─── SUCCESS ───
-  if (reservation) {
-    const s = new Date(reservation.startDate), en = new Date(reservation.endDate);
-    const d = Math.max(1, Math.ceil((en - s) / 864e5));
-    const ref = reservation.id.slice(-8).toUpperCase();
-    return (
-      <div className="max-w-lg mx-auto py-8 animate-scale-in">
-        <div className="rounded-3xl bg-white border border-slate-200 p-6 sm:p-10 text-center shadow-xl">
-          <div className="flex justify-center"><div className="h-20 w-20 rounded-full bg-emerald-50 flex items-center justify-center animate-bounce-in"><CheckCircle className="h-10 w-10 text-emerald-500" /></div></div>
-          <h2 className="mt-5 text-2xl font-extrabold text-slate-900 font-display">Rezervimi u konfirmua!</h2>
-          <p className="mt-2 text-slate-500"><strong className="text-slate-700">{data.company?.name}</strong> do t'ju kontaktoje ne <strong className="text-slate-700">{form.customerPhone}</strong></p>
-          <div className="mt-5 inline-flex items-center gap-2 rounded-xl bg-slate-50 border border-slate-200 px-5 py-3">
-            <span className="text-xs uppercase tracking-wider text-slate-400">Referenca</span>
-            <span className="font-mono text-lg font-bold text-slate-900">{ref}</span>
-          </div>
-          <div className="mt-6 rounded-2xl bg-slate-50 p-5 text-left text-sm space-y-3">
-            <Row l="Makina" r={`${data.car.brand} ${data.car.model}`} />
-            <Row l="Marrja" r={s.toLocaleString()} />
-            <Row l="Kthimi" r={en.toLocaleString()} />
-            <Row l="Kohezgjatja" r={`${d} dite`} />
-            <div className="flex justify-between border-t border-slate-200 pt-3"><span className="font-semibold text-slate-700">Totali</span><span className="text-xl font-extrabold text-primary-600">&euro;{Number(reservation.totalPrice).toFixed(2)}</span></div>
-          </div>
-          <div className="mt-6 flex flex-col sm:flex-row justify-center gap-3">
-            <Link to={`/marketplace/${companyId}`}><Button variant="ghost" className="w-full sm:w-auto">Rezervo tjeter</Button></Link>
-            <Link to="/marketplace"><Button className="w-full sm:w-auto">Kthehu ne faqen kryesore</Button></Link>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  // ── SUCCESS ─────────────────────────────────────────────────────────────────
+  if (reservation) return <SuccessScreen reservation={reservation} car={data.car} company={data.company} companyId={companyId} customerPhone={form.customerPhone} customerEmail={form.customerEmail} />;
 
-  // ─── BOOKING PAGE (Turo style) ───
+  // ── BOOKING ─────────────────────────────────────────────────────────────────
   const { company, car } = data;
-  const start = form.startDate ? new Date(form.startDate) : null;
-  const end = form.endDate ? new Date(form.endDate) : null;
-  const days = start && end && end > start ? Math.max(1, Math.ceil((end - start) / 864e5)) : 0;
-  const total = days > 0 ? (Number(car.pricePerDay) * days).toFixed(2) : null;
 
   return (
-    <div className="space-y-5">
-      <Link to={`/marketplace/${companyId}`} className="inline-flex items-center gap-1 text-sm font-medium text-slate-400 hover:text-primary-500 transition-colors group animate-fade-in">
+    <div className="space-y-6 pb-10 lg:pb-6">
+      {/* Back */}
+      <Link to={`/marketplace/${companyId}`}
+        className="inline-flex items-center gap-1 text-sm font-medium text-slate-400 hover:text-primary-600 transition-colors group animate-fade-in">
         <ChevronLeft className="h-4 w-4 transition-transform group-hover:-translate-x-0.5" />
         Kthehu te {company?.name}
       </Link>
 
-      {/* ─── Hero image (Turo style — full width) ─── */}
-      <div className="rounded-3xl overflow-hidden bg-slate-100 h-56 sm:h-72 lg:h-80 relative animate-fade-in-up">
-        {car.imageUrl ? (
-          <img src={car.imageUrl} alt={`${car.brand} ${car.model}`} className="h-full w-full object-cover"
-            onError={(e) => { e.target.style.display='none'; e.target.nextSibling.style.display='flex'; }} />
-        ) : null}
-        <div className={`${car.imageUrl ? 'hidden' : 'flex'} h-full w-full items-center justify-center bg-gradient-to-br from-slate-100 to-slate-50`}>
-          <Car className="h-24 w-24 text-slate-200" />
-        </div>
-        {/* Overlay badges */}
-        <div className="absolute bottom-4 left-4 flex gap-2">
-          <span className="rounded-full bg-white/90 backdrop-blur-sm px-3 py-1.5 text-sm font-semibold text-slate-700 shadow">{FUEL[car.fuelType]}</span>
-          <span className="rounded-full bg-white/90 backdrop-blur-sm px-3 py-1.5 text-sm font-semibold text-slate-700 shadow">{TRANS[car.transmission]}</span>
-        </div>
-      </div>
+      <div className="grid gap-6 lg:gap-8 lg:grid-cols-5">
 
-      {/* ─── Content grid ─── */}
-      <div className="grid gap-6 lg:grid-cols-5">
-        {/* Left — car details + host info */}
-        <div className="lg:col-span-3 space-y-6 animate-fade-in-up">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-display">{car.brand} {car.model}</h1>
-            <p className="text-slate-400 mt-1">{car.year} · {car.plateNumber}</p>
+        {/* ── Left column ─────────────────────────────────────────────────── */}
+        <div className="lg:col-span-3 space-y-5">
+          <CarHero car={car} />
+
+          <div className="flex flex-wrap items-baseline justify-between gap-3 animate-fade-in-up">
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-display">
+                {car.brand} {car.model}
+              </h1>
+              <p className="text-slate-400 mt-0.5 text-sm">{car.year} · Targa {car.plateNumber}</p>
+            </div>
+            <p className="text-lg sm:text-xl font-bold text-slate-900">
+              €{Number(car.pricePerDay).toFixed(0)}
+              <span className="text-sm font-normal text-slate-400">/ditë</span>
+            </p>
           </div>
 
-          {/* Specs grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {/* Specs */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 animate-fade-in-up">
             {[
-              { icon: Fuel, label: 'Karburanti', value: FUEL[car.fuelType] },
-              { icon: Gauge, label: 'Transmisioni', value: TRANS[car.transmission] },
-              { icon: Calendar, label: 'Viti', value: car.year },
-              { icon: Star, label: 'Cmimi', value: `€${Number(car.pricePerDay).toFixed(0)}/dite` },
+              { icon: Fuel,     label: 'Karburanti',    value: FUEL[car.fuelType] },
+              { icon: Gauge,    label: 'Transmisioni',  value: TRANS[car.transmission] },
+              { icon: Calendar, label: 'Viti',          value: car.year },
+              { icon: Star,     label: 'Çmimi',         value: `€${Number(car.pricePerDay).toFixed(0)}/ditë` },
             ].map(({ icon: Icon, label, value }) => (
-              <div key={label} className="rounded-2xl border border-slate-200/80 bg-white p-4 text-center">
+              <div key={label} className="rounded-2xl border border-slate-200 bg-white p-4 text-center hover:border-slate-300 transition-colors">
                 <Icon className="h-5 w-5 text-primary-500 mx-auto mb-2" />
-                <p className="text-xs text-slate-400">{label}</p>
-                <p className="text-sm font-bold text-slate-900 mt-0.5">{value}</p>
+                <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">{label}</p>
+                <p className="text-sm font-bold text-slate-900 mt-1">{value}</p>
               </div>
             ))}
           </div>
 
           {/* Host card */}
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
-            <p className="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-3">Kompania e qirase</p>
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 animate-fade-in-up">
+            <p className="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-3">
+              Kompania që e jep me qira
+            </p>
             <div className="flex items-center gap-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-white shadow-lg shadow-primary-500/20">
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-primary-500 to-primary-600 text-white shadow-md shadow-primary-500/20">
                 <Car className="h-6 w-6" />
               </div>
-              <div>
-                <p className="font-bold text-slate-900">{company?.name}</p>
-                <div className="flex flex-wrap items-center gap-3 mt-1 text-sm text-slate-500">
+              <div className="flex-1 min-w-0">
+                <p className="font-bold text-slate-900 truncate">{company?.name}</p>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-sm text-slate-500">
                   {company?.address && <span className="flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />{company.address}</span>}
-                  {company?.phone && <span className="flex items-center gap-1"><PhoneIcon className="h-3.5 w-3.5" />{company.phone}</span>}
+                  {company?.phone   && <span className="flex items-center gap-1"><PhoneIcon className="h-3.5 w-3.5" />{company.phone}</span>}
                 </div>
               </div>
             </div>
-            <div className="mt-4 flex items-center gap-4 text-xs text-slate-500">
-              <span className="flex items-center gap-1"><Shield className="h-4 w-4 text-emerald-500" />Kompani e verifikuar</span>
-              <span className="flex items-center gap-1"><CheckCircle className="h-4 w-4 text-emerald-500" />Anulim falas</span>
+            <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500">
+              <span className="flex items-center gap-1.5"><Shield      className="h-4 w-4 text-emerald-500" />Kompani e verifikuar</span>
+              <span className="flex items-center gap-1.5"><CheckCircle className="h-4 w-4 text-emerald-500" />Anulim falas</span>
             </div>
           </div>
         </div>
 
-        {/* Right — booking card (sticky, Turo style) */}
-        <div className="lg:col-span-2 animate-fade-in-up" style={{ animationDelay: '100ms' }}>
-          <div className="lg:sticky lg:top-24 rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-card-hover">
+        {/* ── Right column — booking card (sticky on lg) ──────────────────── */}
+        <div className="lg:col-span-2 animate-fade-in-up" style={{ animationDelay: '120ms' }}>
+          <div className="lg:sticky lg:top-24 rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm">
+
             {/* Price header */}
-            <div className="text-center mb-5 pb-5 border-b border-slate-100">
-              <p className="text-3xl font-extrabold text-slate-900 font-display">&euro;{Number(car.pricePerDay).toFixed(0)} <span className="text-base font-normal text-slate-400">/dite</span></p>
-              {total && <p className="text-sm text-primary-600 font-semibold mt-1">&euro;{total} totali per {days} dite</p>}
+            <div className="text-center pb-5 mb-5 border-b border-slate-100">
+              <p className="text-3xl sm:text-4xl font-extrabold text-slate-900 font-display">
+                €{Number(car.pricePerDay).toFixed(0)}
+                <span className="text-base font-normal text-slate-400 ml-1">/ditë</span>
+              </p>
+              {datesValid ? (
+                <p className="text-sm text-slate-500 mt-2 animate-fade-in">
+                  {days} ditë × €{Number(car.pricePerDay).toFixed(0)} =
+                  <span className="ml-1 font-bold text-slate-900">€{total.toFixed(2)}</span>
+                </p>
+              ) : (
+                <p className="text-sm text-slate-400 mt-2">Zgjidh datat për të parë totalin</p>
+              )}
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {/* Dates */}
+            <form onSubmit={handleSubmit} className="space-y-4" noValidate>
               <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-500 mb-1">Marrja</label>
-                  <input type="datetime-local" value={form.startDate} onChange={(e) => setForm((f) => ({ ...f, startDate: e.target.value }))} required
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-400 transition" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-500 mb-1">Kthimi</label>
-                  <input type="datetime-local" value={form.endDate} onChange={(e) => setForm((f) => ({ ...f, endDate: e.target.value }))} required
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-400 transition" />
-                </div>
+                <DateField  label="Marrja" value={form.startDate} min={today}
+                  onChange={(v) => setForm((f) => ({ ...f, startDate: v }))} />
+                <DateField  label="Kthimi" value={form.endDate} min={form.startDate || today}
+                  onChange={(v) => setForm((f) => ({ ...f, endDate: v }))} />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 mb-1">Emri i plote</label>
-                <input type="text" value={form.customerName} onChange={(e) => setForm((f) => ({ ...f, customerName: e.target.value }))} required placeholder="Emri Mbiemri"
-                  className="input-field !mt-0" />
-              </div>
+              {(datesInPast || datesInverted) && (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 animate-fade-in" role="status">
+                  {datesInPast
+                    ? 'Data e marrjes duhet të jetë sot ose në të ardhmen.'
+                    : 'Data e kthimit duhet të jetë pas datës së marrjes.'}
+                </p>
+              )}
+
+              <FormField label="Emri i plotë" value={form.customerName} placeholder="Emri Mbiemri" required
+                onChange={(v) => setForm((f) => ({ ...f, customerName: v }))} />
+
               <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-500 mb-1">Telefoni</label>
-                  <input type="tel" value={form.customerPhone} onChange={(e) => setForm((f) => ({ ...f, customerPhone: e.target.value }))} required placeholder="+383 44..."
-                    className="input-field !mt-0" />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-500 mb-1">Email <span className="font-normal text-slate-400">(opsionale)</span></label>
-                  <input type="email" value={form.customerEmail} onChange={(e) => setForm((f) => ({ ...f, customerEmail: e.target.value }))} placeholder="email@..."
-                    className="input-field !mt-0" />
-                </div>
+                <FormField label="Telefoni" type="tel" value={form.customerPhone} placeholder="+383 44..." required
+                  onChange={(v) => setForm((f) => ({ ...f, customerPhone: v }))} />
+                <FormField label="Email" type="email" optional value={form.customerEmail} placeholder="ju@example.com"
+                  onChange={(v) => setForm((f) => ({ ...f, customerEmail: v }))} />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-500 mb-1">Shenime <span className="font-normal text-slate-400">(opsionale)</span></label>
-                <textarea value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} rows={2} placeholder="Kerkesa te vecanta..."
-                  className="input-field !mt-0 min-h-[60px]" />
-              </div>
+
+              <FormField label="Shënime" type="textarea" optional value={form.notes} placeholder="Kërkesa të veçanta..."
+                onChange={(v) => setForm((f) => ({ ...f, notes: v }))} />
 
               <label className="flex items-start gap-3 cursor-pointer select-none p-3 rounded-xl bg-slate-50 border border-slate-200 hover:border-primary-200 transition-colors">
-                <input type="checkbox" checked={termsAccepted} onChange={(e) => setTermsAccepted(e.target.checked)}
+                <input type="checkbox" checked={termsAccepted}
+                  onChange={(e) => setTermsAccepted(e.target.checked)}
                   className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-primary-500" />
-                <span className="text-xs text-slate-500">Pranoj kushtet e qirase. Kompania do te me kontaktoje per konfirmim.</span>
+                <span className="text-xs text-slate-500 leading-snug">
+                  Pranoj kushtet e qirasë. Kompania do të më kontaktojë për konfirmim.
+                </span>
               </label>
 
-              {submitError && <p className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-600 animate-fade-in">{submitError}</p>}
+              {submitError && (
+                <p className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-600 animate-fade-in" role="alert">
+                  {submitError}
+                </p>
+              )}
 
               <button type="submit" disabled={submitting || !termsAccepted}
-                className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-primary-600 to-primary-500 px-6 py-3.5 text-base font-semibold text-white shadow-lg shadow-primary-500/25 transition-all duration-300 hover:shadow-primary-500/40 hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed">
-                {submitting ? <><Loader className="h-5 w-5 animate-spin" />Duke procesuar...</> : <>Konfirmo rezervimin {total && <span className="opacity-75">· €{total}</span>}</>}
+                className="w-full flex items-center justify-center gap-2 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] px-6 py-4 text-base font-semibold text-white shadow-md transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-slate-900 focus:outline-none focus:ring-4 focus:ring-slate-900/15">
+                {submitting
+                  ? <><Loader className="h-5 w-5 animate-spin" />Duke procesuar...</>
+                  : <>Rezervo tani{datesValid && <span className="opacity-75">· €{total.toFixed(2)}</span>}</>}
               </button>
 
               <p className="text-center text-xs text-slate-400 flex items-center justify-center gap-1.5">
-                <Shield className="h-3.5 w-3.5 text-emerald-500" /> Pa tarifa te fshehura · Anulim falas
+                <Shield className="h-3.5 w-3.5 text-emerald-500" /> Pa tarifa të fshehura · Anulim falas
               </p>
             </form>
           </div>
@@ -241,6 +273,118 @@ export default function BookCar() {
   );
 }
 
-function Row({ l, r }) {
-  return <div className="flex justify-between"><span className="text-slate-400">{l}</span><span className="font-medium text-slate-700">{r}</span></div>;
+// ═══════════════════════════════════════════════════════════════════════════════
+// Helper components
+// ═══════════════════════════════════════════════════════════════════════════════
+
+function CarHero({ car }) {
+  return (
+    <div className="rounded-3xl overflow-hidden bg-slate-100 h-64 sm:h-80 lg:h-96 relative animate-fade-in-up">
+      {car.imageUrl ? (
+        <img src={car.imageUrl} alt={`${car.brand} ${car.model}`}
+          className="h-full w-full object-cover"
+          onError={(e) => { e.target.style.display = 'none'; e.target.nextSibling.style.display = 'flex'; }} />
+      ) : null}
+      <div className={`${car.imageUrl ? 'hidden' : 'flex'} h-full w-full items-center justify-center bg-gradient-to-br from-slate-100 to-slate-50`}>
+        <Car className="h-24 w-24 text-slate-200" />
+      </div>
+      <div className="absolute bottom-4 left-4 flex gap-2">
+        <span className="rounded-full bg-white/95 backdrop-blur-sm px-3 py-1.5 text-sm font-semibold text-slate-700 shadow-sm">{FUEL[car.fuelType]}</span>
+        <span className="rounded-full bg-white/95 backdrop-blur-sm px-3 py-1.5 text-sm font-semibold text-slate-700 shadow-sm">{TRANS[car.transmission]}</span>
+      </div>
+    </div>
+  );
+}
+
+function DateField({ label, value, onChange, min }) {
+  return (
+    <div>
+      <label className="block text-xs font-semibold text-slate-500 mb-1.5 uppercase tracking-wider">{label}</label>
+      <input type="date" value={value} min={min} required
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-400 transition" />
+    </div>
+  );
+}
+
+function FormField({ label, value, onChange, placeholder, type = 'text', required, optional }) {
+  const klass = "w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-400 transition";
+  return (
+    <div>
+      <label className="block text-xs font-semibold text-slate-500 mb-1.5 uppercase tracking-wider">
+        {label} {optional && <span className="font-normal text-slate-400 normal-case tracking-normal">(opsionale)</span>}
+      </label>
+      {type === 'textarea'
+        ? <textarea value={value} rows={2} placeholder={placeholder}
+            onChange={(e) => onChange(e.target.value)}
+            className={`${klass} min-h-[64px] resize-none`} />
+        : <input type={type} value={value} placeholder={placeholder} required={required}
+            onChange={(e) => onChange(e.target.value)}
+            className={klass} />}
+    </div>
+  );
+}
+
+function SuccessScreen({ reservation, car, company, companyId, customerPhone, customerEmail }) {
+  const s   = new Date(reservation.startDate);
+  const en  = new Date(reservation.endDate);
+  const d   = Math.max(1, Math.ceil((en - s) / 86_400_000));
+  const ref = reservation.id.slice(-8).toUpperCase();
+  // Banner amber vetëm nëse user-i dha email DHE konfirmimi NUK u dërgua.
+  // SKIPPED pa email = sjellje e pritur, mos alarmo.
+  const showEmailWarning = !!customerEmail && reservation.emailStatus && reservation.emailStatus !== 'SENT';
+  const fmt = (date) => date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+
+  return (
+    <div className="max-w-xl mx-auto py-6 sm:py-10 animate-scale-in">
+      <div className="rounded-3xl bg-white border border-slate-200 p-6 sm:p-10 text-center shadow-sm">
+        <div className="flex justify-center mb-5">
+          <div className="h-20 w-20 rounded-full bg-emerald-50 flex items-center justify-center animate-bounce-in">
+            <CheckCircle className="h-10 w-10 text-emerald-500" />
+          </div>
+        </div>
+        <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-display">Rezervimi u konfirmua</h2>
+        <p className="mt-2 text-slate-500">
+          <strong className="text-slate-700">{company?.name}</strong> do t'ju kontaktojë në
+          <strong className="text-slate-700"> {customerPhone}</strong>
+        </p>
+
+        <div className="mt-6 inline-flex flex-col items-center gap-1 rounded-2xl bg-slate-50 border border-slate-200 px-6 py-4">
+          <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Referenca</span>
+          <span className="font-mono text-2xl font-bold text-slate-900">{ref}</span>
+        </div>
+
+        {showEmailWarning && (
+          <div className="mt-5 rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800 text-left">
+            <strong>Konfirmimi me email mund të vonohet.</strong> Ruani këtë numër reference — kompania do t'ju kontaktojë në telefon.
+          </div>
+        )}
+
+        <div className="mt-6 rounded-2xl bg-slate-50 p-5 text-left text-sm space-y-3">
+          <Row label="Makina"      value={`${car.brand} ${car.model}`} />
+          <Row label="Marrja"      value={fmt(s)} />
+          <Row label="Kthimi"      value={fmt(en)} />
+          <Row label="Kohëzgjatja" value={`${d} ditë`} />
+          <div className="flex justify-between items-baseline border-t border-slate-200 pt-3">
+            <span className="font-semibold text-slate-700">Totali</span>
+            <span className="text-2xl font-extrabold text-slate-900 font-display">€{Number(reservation.totalPrice).toFixed(2)}</span>
+          </div>
+        </div>
+
+        <div className="mt-6 flex flex-col sm:flex-row justify-center gap-3">
+          <Link to={`/marketplace/${companyId}`}><Button variant="ghost"     className="w-full sm:w-auto">Rezervo një tjetër</Button></Link>
+          <Link to="/marketplace">                <Button variant="secondary" className="w-full sm:w-auto">Faqja kryesore</Button></Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Row({ label, value }) {
+  return (
+    <div className="flex justify-between items-center">
+      <span className="text-slate-400">{label}</span>
+      <span className="font-medium text-slate-700 text-right">{value}</span>
+    </div>
+  );
 }

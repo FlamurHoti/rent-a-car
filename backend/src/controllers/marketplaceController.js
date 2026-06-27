@@ -1,5 +1,5 @@
-const { prisma } = require('../database');
-const { isCarAvailable } = require('../utils/availability');
+const { prisma, rawPrisma } = require('../database');
+const { ACTIVE_RESERVATION_STATUSES } = require('../utils/availability');
 const { validateDateRange } = require('../utils/dateUtils');
 const { sendBookingConfirmation, sendNewBookingAlert } = require('../utils/email');
 
@@ -62,42 +62,118 @@ async function getCar(req, res) {
 }
 
 async function createReservation(req, res) {
-  const { companyId, carId, customerName, customerPhone, customerEmail, startDate, endDate, notes } = req.body;
+  // body.companyId QËLLIMISHT i hequr nga destructuring — input i pabesuar.
+  // companyId derivohet nga car-i i lock-uar (mbrojtje ndaj tenant spoofing).
+  const { carId, customerName, customerPhone, customerEmail, startDate, endDate, notes } = req.body;
 
   let range;
   try { range = validateDateRange(startDate, endDate, { rejectPast: true }); }
   catch (e) { return res.status(e.status).json({ error: e.error }); }
 
-  const car = await prisma.car.findFirst({
-    where: { id: carId, companyId },
-    select: { id: true, brand: true, model: true, plateNumber: true, pricePerDay: true, status: true },
-  });
-  if (!car) return res.status(404).json({ error: 'Car not found.' });
-  if (car.status !== 'AVAILABLE') return res.status(400).json({ error: 'Car is not available for booking.' });
+  let reservation;
+  try {
+    reservation = await rawPrisma.$transaction(async (tx) => {
+      // Lock-im PARA se të dimë companyId. RLS-policy është permissive kur
+      // s'ka setting (IS NULL OR '' → true) — qëllimisht për marketplace publik.
+      const carRows = await tx.$queryRaw`
+        SELECT id, "companyId", "pricePerDay", status
+        FROM cars
+        WHERE id = ${carId}
+        FOR UPDATE
+      `;
+      if (!Array.isArray(carRows) || carRows.length === 0) {
+        throw { __http: 404, error: 'Car not found.' };
+      }
+      const car = carRows[0];
 
-  const available = await isCarAvailable(carId, startDate, endDate, null, companyId);
-  if (!available) return res.status(400).json({ error: 'Car is not available for the selected dates (overlapping reservation).' });
+      // Tani që dimë companyId nga DB, aktivizojmë RLS context për queries pasuese.
+      await tx.$executeRaw`SELECT set_config('app.current_company_id', ${car.companyId}, true)`;
 
-  const totalPrice = Number(car.pricePerDay) * range.days;
-  if (totalPrice <= 0) return res.status(400).json({ error: 'Invalid price calculation.' });
+      // MAINTENANCE → 409 i fortë. 'RESERVED' nuk bllokon — overlap-check vendos.
+      if (car.status === 'MAINTENANCE') {
+        throw { __http: 409, error: 'Makina është në mirëmbajtje dhe nuk pranon rezervime.' };
+      }
 
-  const reservation = await prisma.reservation.create({
-    data: {
-      companyId, carId, customerName: customerName.trim(), customerPhone: customerPhone.trim(),
-      customerEmail: customerEmail?.toLowerCase().trim() || null,
-      startDate: range.start, endDate: range.end, totalPrice,
-      status: 'PENDING', notes: notes?.trim() || null,
-    },
-    include: { car: true },
-  });
+      const conflict = await tx.reservation.findFirst({
+        where: {
+          carId,
+          companyId: car.companyId,
+          status: { in: ACTIVE_RESERVATION_STATUSES },
+          startDate: { lt: range.end },
+          endDate:   { gt: range.start },
+        },
+        select: { id: true },
+      });
+      if (conflict) {
+        throw { __http: 409, error: 'Makina është e rezervuar tashmë për periudhën e zgjedhur.' };
+      }
 
-  const company = await prisma.company.findUnique({
-    where: { id: companyId },
+      const totalPrice = Number(car.pricePerDay) * range.days;
+      if (!Number.isFinite(totalPrice) || totalPrice <= 0) {
+        throw { __http: 400, error: 'Invalid price calculation.' };
+      }
+
+      return tx.reservation.create({
+        data: {
+          companyId:     car.companyId,  // nga DB, jo nga body
+          carId,
+          customerName:  customerName.trim(),
+          customerPhone: customerPhone.trim(),
+          customerEmail: customerEmail?.toLowerCase().trim() || null,
+          startDate:     range.start,
+          endDate:       range.end,
+          totalPrice,
+          status:        'PENDING',
+          notes:         notes?.trim() || null,
+        },
+        include: { car: true },
+      });
+    }, { maxWait: 5_000, timeout: 10_000 });
+  } catch (e) {
+    if (e && typeof e === 'object' && Number.isInteger(e.__http)) {
+      return res.status(e.__http).json({ error: e.error });
+    }
+    if (e && e.code === 'P2034') {
+      return res.status(409).json({ error: 'Conflict detected, please retry.' });
+    }
+    throw e;
+  }
+
+  // Email jashtë tx. Audit publik s'shkon te ActivityLog (userId NOT NULL te schema);
+  // rreshti Reservation + emailStatus janë audit i mjaftueshëm.
+  const company = await rawPrisma.company.findUnique({
+    where: { id: reservation.companyId },
     select: { id: true, name: true, email: true, phone: true },
   });
-  sendBookingConfirmation({ reservation, car, company }).catch(() => {});
-  sendNewBookingAlert({ reservation, car, company }).catch(() => {});
-  res.status(201).json(reservation);
+
+  // sendBookingConfirmation: await-ojmë sa të dimë statusin për të persistuar
+  // në DB dhe për të shfaqur te customer-i. Funksioni s'throws më — kthen status,
+  // pra booking-u NUK mund të rrëzohet nga email failure (parimi "fire-and-forget"
+  // ruhet semantikisht).
+  const requestId = req.id;
+  const customerEmailStatus = await sendBookingConfirmation({
+    reservation, car: reservation.car, company, requestId,
+  });
+
+  // Persistim statusi në DB për transparencë te UI. Jo-bllokues: nëse update
+  // dështon, logohet por response-i vazhdon.
+  const updated = await rawPrisma.reservation.update({
+    where: { id: reservation.id },
+    data:  { emailStatus: customerEmailStatus },
+    include: { car: true },
+  }).catch(err => {
+    req.log.error(
+      { event: 'email_status_persist_failed', err, reservationId: reservation.id },
+      'failed to persist emailStatus'
+    );
+    return null;
+  });
+
+  // Alert ndaj kompanisë: fire-and-forget i mirëfilltë (funksioni logon vetë;
+  // s'ka nevojë për .catch sepse s'throws më).
+  sendNewBookingAlert({ reservation, car: reservation.car, company, requestId });
+
+  res.status(201).json(updated || { ...reservation, emailStatus: customerEmailStatus });
 }
 
 module.exports = { listCompanies, listCars, getCar, createReservation };

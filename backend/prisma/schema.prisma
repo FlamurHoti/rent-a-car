@@ -1,6 +1,6 @@
 // =============================================================================
 // Rent-a-Car SaaS - Kosovo MVP | Production-ready multi-tenant schema
-// SQLite + Prisma ORM | CUID primary keys, FKs with cascade rules
+// PostgreSQL (Neon) + Prisma ORM | CUID primary keys, FKs with cascade rules
 // =============================================================================
 
 generator client {
@@ -9,12 +9,12 @@ generator client {
 
 datasource db {
   provider  = "postgresql"
+  // Pooled connection (pgbouncer) për runtime.
   url       = env("DATABASE_URL")
+  // Direct connection — kërkohet nga `prisma migrate` (migracione s'punojnë
+  // mbi pgbouncer transaction mode).
   directUrl = env("DIRECT_URL")
 }
-
-// VENDOSNI provider = "sqlite" per zhvillim lokal
-// VENDOSNI provider = "postgresql" per production (Neon)
 
 // ============== COMPANIES (multi-tenant root) ==============
 
@@ -53,8 +53,10 @@ model User {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
-  company      Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  activityLogs ActivityLog[]
+  company             Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  activityLogs        ActivityLog[]
+  passwordResetTokens PasswordResetToken[]
+  refreshTokens       RefreshToken[]
 
   @@unique([companyId, email])
   @@index([companyId])
@@ -104,6 +106,7 @@ model Reservation {
   totalPrice     Float
   status         String   @default("PENDING") // PENDING | CONFIRMED | COMPLETED | CANCELLED
   notes          String?
+  emailStatus    String?  // SENT | FAILED | SKIPPED | null (s'u tentua)
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 
@@ -157,4 +160,61 @@ model ActivityLog {
   @@index([companyId])
   @@index([companyId, createdAt])
   @@map("activity_logs")
+}
+
+// ============== PASSWORD RESET TOKENS ==============
+// Tokens random high-entropy; në DB ruajmë vetëm SHA-256 hash-in.
+// Pa companyId / pa RLS qëllimisht: lookup bëhet me tokenHash (unique global)
+// para autentikimit, pra s'ka tenant context në atë moment.
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("password_reset_tokens")
+}
+
+// ============== REFRESH TOKENS ==============
+// Token-at random high-entropy (32+ byte); në DB ruajmë vetëm SHA-256 hex-in.
+// Pa companyId / pa RLS qëllimisht: lookup-i bëhet me tokenHash PARA verifikimit
+// të JWT-së së vjetër (që mund të jetë skaduar). Në atë moment s'ka tenant context;
+// companyId derivohet nga refreshToken.user.companyId pas lookup-it.
+//
+// FAMILJET & ROTACIONI:
+//   - Login i parë → token me familyId = id (i vetvetes, rrënja e zinxhirit).
+//   - Çdo refresh → token i ri me të njëjtin familyId; i vjetri merr revokedAt
+//     + replacedByTokenHash që pikon te i riu.
+//   - REUSE DETECTION: nëse vjen token me revokedAt != null (përdorur tashmë),
+//     revoko TË GJITHË familjen (UPDATE WHERE familyId = X SET revokedAt = NOW)
+//     → user-i përjashtohet nga të gjitha sesionet aktive te ai zinxhir.
+
+model RefreshToken {
+  id                  String    @id @default(cuid())
+  userId              String
+  tokenHash           String    @unique
+  familyId            String
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  // Hash-i i token-it pasardhës (vendoset kur ky rotohet). Mundëson reuse-detection
+  // dhe trail audit pa ekspozuar token-in plaintext kurrë.
+  replacedByTokenHash String?
+  // Audit opsional — ndihmon diagnozën e sesioneve të dyshimta pa rrezikuar privacy.
+  userAgent           String?
+  ipAddress           String?
+  createdAt           DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
 }
